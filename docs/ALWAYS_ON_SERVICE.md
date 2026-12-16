@@ -120,6 +120,28 @@ dotnet build app\ParsecDisplay.csproj -c Release -o dist /p:DebugType=none /p:De
 dotnet run --project tests\ParsecDisplay.Tests\ParsecDisplay.Tests.csproj
 ```
 
+### 3. 彻底卸载
+1. **停止并卸载服务**（若启用过「常驻系统服务」则必做）：
+   - 托盘方式：右键托盘 → **选项** → 取消勾选「常驻系统服务（未登录时启用）」与「开机启动」，再右键托盘 → **退出**；
+   - 或在**管理员 PowerShell** 中执行：
+     ```powershell
+     .\ParsecDisplay.exe -uninstall-service
+     # 若 exe 已删除，可用系统命令清理服务：
+     sc.exe stop ParsecVddService
+     sc.exe delete ParsecVddService
+     ```
+2. **结束残留托盘进程**（若程序仍在运行）：
+   ```powershell
+   Stop-Process -Name "ParsecDisplay" -Force -ErrorAction SilentlyContinue
+   ```
+3. **清理注册表配置与自启项**（可选，彻底清除残留记录）：
+   ```powershell
+   Remove-Item -Path "HKCU:\SOFTWARE\ParsecDisplay" -Recurse -ErrorAction SilentlyContinue
+   Remove-Item -Path "HKLM:\SOFTWARE\ParsecDisplay" -Recurse -ErrorAction SilentlyContinue
+   Remove-ItemProperty -Path "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" -Name "ParsecDisplay" -ErrorAction SilentlyContinue
+   ```
+4. **删除程序文件**：删除 `ParsecDisplay.exe` 及同目录 `debug.log`、`vdd.cmd` 等文件；如需一并卸载底层虚拟显卡驱动，在「设备管理器 → 显示适配器」中右键卸载 **Parsec Virtual Display Adapter**。
+
 ---
 
 ## 六、验证结果
