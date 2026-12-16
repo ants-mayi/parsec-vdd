@@ -258,6 +258,13 @@ namespace ParsecDisplay.Vdd
             // Snapshot the handle ONCE so StatusLoop closing it after this
             // check doesn't leave us calling DeviceIoControl on a stale value.
             var handle = VddHandle;
+            if (!handle.IsValidHandle() && !Suspended)
+            {
+                KickStatusCheck();
+                WaitForReady(2000);
+                handle = VddHandle;
+            }
+
             if (!handle.IsValidHandle())
             {
                 Log.Warn("AddDisplay refused: handle not open");

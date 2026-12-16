@@ -60,8 +60,7 @@ namespace ParsecDisplay.Vdd
         }
 
         /// <summary>
-        /// Count active non-Parsec displays. Used by the fallback-display
-        /// feature to decide whether the host has any "real" output.
+        /// Count active non-Parsec displays via GDI (interactive session).
         /// </summary>
         public static int CountPhysicalDisplays()
         {
@@ -70,6 +69,24 @@ namespace ParsecDisplay.Vdd
             {
                 if (d.Active && !d.DisplayName.Equals(DISPLAY_ID, StringComparison.OrdinalIgnoreCase))
                     count++;
+            }
+            return count;
+        }
+
+        /// <summary>
+        /// Count present non-Parsec monitors via kernel PnP tree (Session 0 safe).
+        /// </summary>
+        public static int CountPhysicalMonitorsPnP()
+        {
+            const string CLASS_MONITOR_GUID = "{4d36e96e-e325-11ce-bfc1-08002be10318}";
+            int count = 0;
+            foreach (var dev in Device.EnumerateClass(CLASS_MONITOR_GUID))
+            {
+                if (string.IsNullOrEmpty(dev.InstanceId))
+                    continue;
+                if (dev.InstanceId.IndexOf(DISPLAY_ID, StringComparison.OrdinalIgnoreCase) >= 0)
+                    continue;
+                count++;
             }
             return count;
         }

@@ -19,7 +19,9 @@ namespace ParsecDisplay
         ToolStripMenuItem MI_Language;
 
         ToolStripMenuItem MI_RunOnStartup;
+        ToolStripMenuItem MI_AlwaysOnService;
         ToolStripMenuItem MI_RestoreDisplays;
+        ToolStripMenuItem MI_PreferPhysicalPrimary;
         ToolStripMenuItem MI_FallbackDisplay;
         ToolStripMenuItem MI_KeepScreenOn;
 
@@ -77,7 +79,7 @@ namespace ParsecDisplay
 
             var appName = $"{Program.AppName} v{Program.AppVersion}";
             var appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-            var translateIcon = (Image)Properties.Resources.ResourceManager.GetObject("translate_icon");
+            var translateIcon = LoadEmbeddedImage("ParsecDisplay.Resources.translate.png");
 
             TrayIcon = new NotifyIcon()
             {
@@ -99,9 +101,13 @@ namespace ParsecDisplay
                             {
                                 (MI_RunOnStartup = new ToolStripMenuItem("t_run_on_startup",
                                     null, OptionsCheck) { CheckOnClick = true, Checked = Config.RunOnStartup }),
+                                (MI_AlwaysOnService = new ToolStripMenuItem("t_always_on_service",
+                                    null, OptionsCheck) { CheckOnClick = true, Checked = ServiceRuntime.IsServiceInstalled() }),
                                 (MI_RestoreDisplays = new ToolStripMenuItem("t_restore_displays",
                                     null, OptionsCheck) { CheckOnClick = true, Checked = Config.RestoreDisplays }),
                                 new ToolStripSeparator(),
+                                (MI_PreferPhysicalPrimary = new ToolStripMenuItem("t_prefer_physical_primary",
+                                    null, OptionsCheck) { CheckOnClick = true, Checked = Config.PreferPhysicalPrimary }),
                                 (MI_FallbackDisplay = new ToolStripMenuItem("t_fallback_display",
                                     null, OptionsCheck) { CheckOnClick = true, Checked = Config.FallbackDisplay }),
                                 (MI_KeepScreenOn = new ToolStripMenuItem("t_keep_screen_on",
@@ -135,6 +141,7 @@ namespace ParsecDisplay
 
             SystemEvents.SessionEnding += SaveDisplayState;
             SystemEvents.SessionSwitch += SaveDisplayState;
+            SystemEvents.SessionSwitch += OnSessionSwitch;
             SystemEvents.DisplaySettingsChanged += SaveDisplayState;
             SystemEvents.DisplaySettingsChanged += ScheduleFallbackEvaluation;
             PowerEvents.PowerModeChanged += OnPowerModeChanged;
@@ -324,6 +331,32 @@ namespace ParsecDisplay
                 Display.CommitChanges();
                 Log.Info("Restore: committed {0} mode change(s)", n);
             }
+
+            // Restore saved primary virtual display unless a physical monitor is
+            // connected and PreferPhysicalPrimary is enabled.
+            bool preferPhysical = Config.PreferPhysicalPrimary && Vdd.Core.CountPhysicalDisplays() > 0;
+            if (!preferPhysical)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    if (states[i].Primary && displays[i].Active && !displays[i].Primary)
+                    {
+                        bool ok = displays[i].SetPrimary();
+                        Log.Info("Restore: restored primary virtual display [{0}] {1} -> {2}",
+                            i, displays[i].DeviceName, ok ? "ok" : "failed");
+                        break;
+                    }
+                }
+            }
+        }
+
+        void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
+        {
+            if (e.Reason == SessionSwitchReason.SessionUnlock
+                || e.Reason == SessionSwitchReason.SessionLogon)
+            {
+                ScheduleFallbackEvaluation(sender, e);
+            }
         }
 
         void ScheduleFallbackEvaluation(object sender, EventArgs e)
@@ -333,63 +366,112 @@ namespace ParsecDisplay
 
         void EvaluateFallback(object state)
         {
-            if (!Config.FallbackDisplay) return;
             if (Vdd.Controller.IsSuspended) return;
 
-            var parsecs = Vdd.Core.GetDisplays();
-            int physical = Vdd.Core.CountPhysicalDisplays();
+            var allDisplays = Display.GetAllDisplays();
+            var snapshots = new List<DisplaySnapshot>(allDisplays.Count);
+            foreach (var d in allDisplays)
+            {
+                bool isVirtual = d.DisplayName != null
+                    && d.DisplayName.Equals(Vdd.Core.DISPLAY_ID, StringComparison.OrdinalIgnoreCase);
+                snapshots.Add(new DisplaySnapshot
+                {
+                    DeviceName = d.DeviceName,
+                    DisplayName = d.DisplayName,
+                    DisplayIndex = d.DisplayIndex,
+                    Active = d.Active,
+                    Primary = d.Primary,
+                    IsVirtual = isVirtual
+                });
+            }
 
-            // Drop a stale tracked index if the user removed the display manually
+            // Drop a stale tracked index if the user removed the display manually.
             if (FallbackDriverIndex >= 0)
             {
                 bool stillThere = false;
-                foreach (var d in parsecs)
-                    if (d.DisplayIndex == FallbackDriverIndex) { stillThere = true; break; }
+                foreach (var s in snapshots)
+                    if (s.IsVirtual && s.DisplayIndex == FallbackDriverIndex) { stillThere = true; break; }
                 if (!stillThere)
                     FallbackDriverIndex = -1;
             }
 
-            // Only add a fallback when there is NO display of any kind — physical
-            // or virtual. Otherwise we'd double up when Restore or the user has
-            // already brought a Parsec display online.
-            if (physical == 0 && parsecs.Count == 0)
+            var mode = Config.FallbackDisplay
+                ? PhysicalDisplayMode.RemoveVirtualWhenPhysicalPresent
+                : PhysicalDisplayMode.KeepVirtualPreferPhysicalPrimary;
+
+            var decision = PhysicalDisplayPolicy.Evaluate(
+                mode,
+                Config.PreferPhysicalPrimary,
+                Config.FallbackDisplay,
+                Vdd.Controller.IsSuspended,
+                snapshots,
+                FallbackDriverIndex);
+
+            switch (decision.Action)
             {
-                try
-                {
-                    Vdd.Controller.AddDisplay(out int idx);
-                    FallbackDriverIndex = idx;
-                    Log.Info("Fallback: added (no display present), index={0}", idx);
-                }
-                catch (Exception ex)
-                {
-                    Log.Warn("Fallback: add failed: {0}", ex.Message);
-                }
-            }
-            else if (physical > 0 && FallbackDriverIndex >= 0)
-            {
-                // Physical returned; remove only our auto-added fallback. User-
-                // added / restored displays stay (FallbackDriverIndex == -1
-                // means we didn't add them).
-                Log.Info("Fallback: physical display present, removing fallback index={0}", FallbackDriverIndex);
-                try { Vdd.Controller.RemoveDisplay(FallbackDriverIndex); }
-                catch (Exception ex) { Log.Warn("Fallback: remove failed: {0}", ex.Message); }
-                FallbackDriverIndex = -1;
+                case PolicyAction.AddFallbackVirtual:
+                    try
+                    {
+                        Vdd.Controller.AddDisplay(out int idx);
+                        FallbackDriverIndex = idx;
+                        Log.Info("Policy: added fallback virtual display, index={0} ({1})", idx, decision.Reason);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Warn("Policy: add fallback failed: {0}", ex.Message);
+                    }
+                    break;
+
+                case PolicyAction.RemoveFallbackVirtual:
+                    Log.Info("Policy: removing fallback virtual display index={0} ({1})",
+                        decision.TargetDriverIndex, decision.Reason);
+                    try { Vdd.Controller.RemoveDisplay(decision.TargetDriverIndex); }
+                    catch (Exception ex) { Log.Warn("Policy: remove fallback failed: {0}", ex.Message); }
+                    FallbackDriverIndex = -1;
+                    break;
+
+                case PolicyAction.SetPhysicalPrimary:
+                    var target = allDisplays.Find(d =>
+                        string.Equals(d.DeviceName, decision.TargetDeviceName, StringComparison.OrdinalIgnoreCase));
+                    if (target != null)
+                    {
+                        bool ok = target.SetPrimary();
+                        Log.Info("Policy: promoted physical display {0} ({1}) to Primary -> {2}",
+                            target.DeviceName, target.DisplayName, ok ? "ok" : "failed");
+                    }
+                    break;
             }
         }
 
         void OnPowerModeChanged(object sender, PowerEvents.PowerBroadcastType type)
         {
             Log.Info("Power event: {0}", type);
+            bool serviceManaged = ServiceRuntime.IsServiceRunning();
+
             switch (type)
             {
                 case PowerEvents.PowerBroadcastType.PBT_APMSUSPEND:
                 case PowerEvents.PowerBroadcastType.PBT_APMSTANDBY:
                     Interlocked.Exchange(ref ResumeHandled, 0);
-                    // The display we tracked is about to be unplugged; the
-                    // resume path will re-evaluate fallback from scratch.
                     FallbackDriverIndex = -1;
-                    try { SuspendSnapshot = Vdd.Controller.Suspend(); }
-                    catch (Exception ex) { Log.Warn("Suspend threw: {0}", ex.Message); }
+
+                    if (serviceManaged)
+                    {
+                        // Let VddService own driver suspend/unplug so both processes
+                        // never race over REMOVE IOCTLs. Snapshot modes for post-wake restore.
+                        try
+                        {
+                            var displays = Vdd.Core.GetDisplays();
+                            SuspendSnapshot = displays.ConvertAll(d => d.Snapshot());
+                            Log.Info("Power suspend delegated to VddService (snapshot={0})", SuspendSnapshot.Count);
+                        }
+                        catch (Exception ex) { Log.Warn("Suspend snapshot threw: {0}", ex.Message); }
+                    }
+                    else
+                    {
+                        try { SuspendSnapshot = Vdd.Controller.Suspend(); }
+                        catch (Exception ex) { Log.Warn("Suspend threw: {0}", ex.Message); }
+                    }
                     break;
 
                 case PowerEvents.PowerBroadcastType.PBT_APMRESUMEAUTOMATIC:
@@ -398,19 +480,28 @@ namespace ParsecDisplay
                 case PowerEvents.PowerBroadcastType.PBT_APMRESUMECRITICAL:
                     // Coalesce: Windows fires several resume events back-to-back.
                     if (Interlocked.Exchange(ref ResumeHandled, 1) == 0)
-                        Task.Run(OnResume);
+                        Task.Run(() => OnResume(serviceManaged));
                     else
                         Log.Debug("Resume event coalesced (already handled)");
                     break;
             }
         }
 
-        void OnResume()
+        void OnResume(bool serviceManaged)
         {
             try
             {
-                Log.Info("Resume: begin");
-                Vdd.Controller.Resume();
+                Log.Info("Resume: begin (serviceManaged={0})", serviceManaged);
+                if (serviceManaged)
+                {
+                    // Give VddService a moment to reopen handle and re-add virtual displays.
+                    Thread.Sleep(1500);
+                }
+                else
+                {
+                    Vdd.Controller.Resume();
+                }
+
                 if (!Vdd.Controller.WaitForReady(10000))
                 {
                     Log.Warn("Resume: timed out waiting for driver handle");
@@ -418,13 +509,16 @@ namespace ParsecDisplay
                 }
 
                 var snap = Interlocked.Exchange(ref SuspendSnapshot, null);
-                if (snap == null || snap.Count == 0)
+                if (snap != null && snap.Count > 0)
+                {
+                    RestoreFromStates(snap);
+                }
+                else
                 {
                     Log.Info("Resume: no snapshot to restore");
-                    return;
                 }
 
-                RestoreFromStates(snap);
+                FallbackTimer?.Change(FallbackEvaluateDelayMs, Timeout.Infinite);
                 Log.Info("Resume: done");
             }
             catch (Exception ex) { Log.Error("Resume threw: {0}", ex); }
@@ -527,6 +621,38 @@ namespace ParsecDisplay
         {
             if (sender == MI_RunOnStartup)
                 Config.RunOnStartup = MI_RunOnStartup.Checked;
+            else if (sender == MI_AlwaysOnService)
+            {
+                bool wantService = MI_AlwaysOnService.Checked;
+                Task.Run(() =>
+                {
+                    bool ok;
+                    string err = null;
+                    if (Helper.IsAdmin())
+                    {
+                        ok = wantService
+                            ? ServiceInstaller.InstallAndStart(out err)
+                            : ServiceInstaller.StopAndUninstall(out err);
+                    }
+                    else
+                    {
+                        ok = Helper.RunAdminTask(wantService ? "-install-service" : "-uninstall-service");
+                        if (ok)
+                            Thread.Sleep(2000);
+                    }
+
+                    bool actualInstalled = ServiceRuntime.IsServiceInstalled();
+                    Invoke(() =>
+                    {
+                        MI_AlwaysOnService.Checked = actualInstalled;
+                        if (!ok && !string.IsNullOrEmpty(err))
+                        {
+                            MessageBox.Show(Owner, err, Program.AppName,
+                                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        }
+                    });
+                });
+            }
             else if (sender == MI_RestoreDisplays)
             {
                 Config.RestoreDisplays = MI_RestoreDisplays.Checked;
@@ -539,6 +665,14 @@ namespace ParsecDisplay
                 else
                 {
                     Config.SavedDisplays = string.Empty;
+                }
+            }
+            else if (sender == MI_PreferPhysicalPrimary)
+            {
+                Config.PreferPhysicalPrimary = MI_PreferPhysicalPrimary.Checked;
+                if (MI_PreferPhysicalPrimary.Checked)
+                {
+                    FallbackTimer?.Change(0, Timeout.Infinite);
                 }
             }
             else if (sender == MI_FallbackDisplay)
@@ -624,10 +758,13 @@ namespace ParsecDisplay
         void Exit(object sender, EventArgs e)
         {
             var displays = Vdd.Core.GetDisplays();
-            Log.Info("Exit requested ({0} displays, restore={1})", displays.Count, Config.RestoreDisplays);
-            // Skip the "remove all displays?" prompt when restore is enabled —
-            // the next launch will bring them right back.
-            if (displays.Count > 0 && !Config.RestoreDisplays)
+            bool serviceRunning = ServiceRuntime.IsServiceRunning();
+            Log.Info("Exit requested ({0} displays, restore={1}, serviceRunning={2})",
+                displays.Count, Config.RestoreDisplays, serviceRunning);
+
+            // When the background service is running, virtual displays stay alive
+            // after tray exit, so skip the unplug confirmation prompt.
+            if (!serviceRunning && displays.Count > 0 && !Config.RestoreDisplays)
             {
                 if (MessageBox.Show(Owner, App.GetTranslation("t_msg_prompt_leave_all"),
                     Program.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
@@ -639,6 +776,7 @@ namespace ParsecDisplay
 
             SystemEvents.SessionEnding -= SaveDisplayState;
             SystemEvents.SessionSwitch -= SaveDisplayState;
+            SystemEvents.SessionSwitch -= OnSessionSwitch;
             SystemEvents.DisplaySettingsChanged -= SaveDisplayState;
             SystemEvents.DisplaySettingsChanged -= ScheduleFallbackEvaluation;
             PowerEvents.PowerModeChanged -= OnPowerModeChanged;
@@ -648,18 +786,21 @@ namespace ParsecDisplay
             // displays the user is exiting with.
             SaveDisplayState(null, EventArgs.Empty);
 
-            // Best-effort explicit removal in reverse order (preserves Windows 10
-            // Connectivity registry config). Per-display failures are swallowed:
-            // once Controller.Stop ends the pings, the driver's keep-alive
-            // watchdog removes any stragglers, the first about 1 s after the
-            // last ping and the rest about 3 s apart.
-            for (int i = displays.Count - 1; i >= 0; i--)
+            // Only unplug virtual displays when no background service is keeping them alive.
+            if (!serviceRunning)
             {
-                try { Vdd.Controller.RemoveDisplay(displays[i].DisplayIndex); }
-                catch (Exception ex)
+                for (int i = displays.Count - 1; i >= 0; i--)
                 {
-                    Log.Warn("Exit: remove index {0} failed: {1}", displays[i].DisplayIndex, ex.Message);
+                    try { Vdd.Controller.RemoveDisplay(displays[i].DisplayIndex); }
+                    catch (Exception ex)
+                    {
+                        Log.Warn("Exit: remove index {0} failed: {1}", displays[i].DisplayIndex, ex.Message);
+                    }
                 }
+            }
+            else
+            {
+                Log.Info("Exit: keeping virtual displays online via VddService");
             }
 
             App.Current?.Dispatcher.Invoke(App.Current.Shutdown);
@@ -684,6 +825,23 @@ namespace ParsecDisplay
         public void Invoke(Action action)
         {
             TrayIcon.ContextMenuStrip.BeginInvoke(action);
+        }
+
+        static Image LoadEmbeddedImage(string resourceName)
+        {
+            try
+            {
+                using (var stream = typeof(Tray).Assembly.GetManifestResourceStream(resourceName))
+                {
+                    if (stream == null) return null;
+                    using (var img = Image.FromStream(stream))
+                        return new Bitmap(img);
+                }
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         private void SetLanguage(object sender, EventArgs e)

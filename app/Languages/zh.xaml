@@ -30,8 +30,10 @@
     <system:String x:Key="t_remove_last_display">移除最后一个虚拟显示器</system:String>
     <system:String x:Key="t_options">选项</system:String>
     <system:String x:Key="t_run_on_startup">开机启动</system:String>
+    <system:String x:Key="t_always_on_service">常驻系统服务（未登录时启用）</system:String>
     <system:String x:Key="t_restore_displays">恢复上次关闭的显示器</system:String>
-    <system:String x:Key="t_fallback_display">无屏时启用虚拟显示器</system:String>
+    <system:String x:Key="t_prefer_physical_primary">插入物理屏时以物理屏为主</system:String>
+    <system:String x:Key="t_fallback_display">有物理屏时自动移除虚拟屏</system:String>
     <system:String x:Key="t_keep_screen_on">保持屏幕开启</system:String>
     <system:String x:Key="t_check_for_update">检查更新</system:String>
     <system:String x:Key="t_exit">退出</system:String>

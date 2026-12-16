@@ -60,8 +60,9 @@ namespace ParsecDisplay
             public int Height;
             public int Hz;
             public Orientation Orientation;
+            public bool Primary;
 
-            public string Pack() => $"{Width}x{Height}@{Hz}/{(int)Orientation}";
+            public string Pack() => $"{Width}x{Height}@{Hz}/{(int)Orientation}/{(Primary ? 1 : 0)}";
 
             public static bool TryUnpack(string s, out State state)
             {
@@ -69,8 +70,9 @@ namespace ParsecDisplay
                 if (string.IsNullOrWhiteSpace(s))
                     return false;
 
+                // Accepts both legacy "WxH@Hz/O" and new "WxH@Hz/O/P" formats.
                 var m = System.Text.RegularExpressions.Regex.Match(s.Trim(),
-                    @"^(\d+)x(\d+)@(\d+)/([0-3])$");
+                    @"^(\d+)x(\d+)@(\d+)/([0-3])(?:/([01]))?$");
                 if (!m.Success)
                     return false;
 
@@ -80,6 +82,7 @@ namespace ParsecDisplay
                     Height      = int.Parse(m.Groups[2].Value),
                     Hz          = int.Parse(m.Groups[3].Value),
                     Orientation = (Orientation)int.Parse(m.Groups[4].Value),
+                    Primary     = m.Groups[5].Success && m.Groups[5].Value == "1",
                 };
                 return true;
             }
@@ -93,6 +96,7 @@ namespace ParsecDisplay
                 Height      = CurrentMode?.Height ?? 0,
                 Hz          = CurrentMode?.Hz     ?? 0,
                 Orientation = CurrentOrientation,
+                Primary     = Primary,
             };
         }
 

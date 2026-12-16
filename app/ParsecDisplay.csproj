@@ -37,6 +37,7 @@
   <ItemGroup>
     <Resource Include="Resources\*.png" />
     <Resource Include="Resources\*.ico" />
+    <EmbeddedResource Include="Resources\translate.png" LogicalName="ParsecDisplay.Resources.translate.png" />
   </ItemGroup>
 
   <ItemGroup>
@@ -44,6 +45,7 @@
     <Reference Include="System.Data" />
     <Reference Include="System.Drawing" />
     <Reference Include="System.Management" />
+    <Reference Include="System.ServiceProcess" />
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Xml" />
     <Reference Include="Microsoft.CSharp" />
@@ -79,7 +81,7 @@ endlocal
 ]]>
       </CLICode>
     </PropertyGroup>
-	<WriteLinesToFile File="$(OutputPath)vdd.cmd" Lines="$(CLICode)" Overwrite="true" />
+	<WriteLinesToFile File="$([System.IO.Path]::Combine('$(OutputPath)', 'vdd.cmd'))" Lines="$(CLICode)" Overwrite="true" />
   </Target>
 
 </Project>

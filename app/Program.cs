@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Linq;
+using System.ServiceProcess;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -39,6 +40,40 @@ namespace ParsecDisplay
                 }
 
                 return 0;
+            }
+
+            if (args.Length > 0 && args[0] == "-service")
+            {
+                ServiceBase.Run(new VddService());
+                return 0;
+            }
+
+            if (args.Length > 0 && (args[0] == "-install-service" || args[0] == "--install-service"))
+            {
+                if (!Helper.IsAdmin())
+                {
+                    return Helper.RunAdminTask("-install-service") ? 0 : 1;
+                }
+
+                if (ServiceInstaller.InstallAndStart(out var err))
+                    return 0;
+
+                Log.Error("Install service failed: {0}", err);
+                return 1;
+            }
+
+            if (args.Length > 0 && (args[0] == "-uninstall-service" || args[0] == "--uninstall-service"))
+            {
+                if (!Helper.IsAdmin())
+                {
+                    return Helper.RunAdminTask("-uninstall-service") ? 0 : 1;
+                }
+
+                if (ServiceInstaller.StopAndUninstall(out var err))
+                    return 0;
+
+                Log.Error("Uninstall service failed: {0}", err);
+                return 1;
             }
 
             if (args.Length > 0 && args[0] == "-cli")

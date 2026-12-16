@@ -6,27 +6,37 @@ namespace ParsecDisplay
     internal static class PowerEvents
     {
         static EventHandler<PowerBroadcastType> _powerModeChanged;
+        static readonly object _syncLock = new object();
+
         public static event EventHandler<PowerBroadcastType> PowerModeChanged
         {
             add
             {
-                _powerModeChanged += value;
-                if (_powerEventHandler == IntPtr.Zero)
+                lock (_syncLock)
                 {
-                    var result = Native.PowerRegisterSuspendResumeNotification(2, _dnsp, out _powerEventHandler);
-                    if (result != 0)
-                        throw new Exception("Failed To Register PowerSuspendResumeNotification");
+                    _powerModeChanged += value;
+                    if (_powerEventHandler == IntPtr.Zero)
+                    {
+                        var result = Native.PowerRegisterSuspendResumeNotification(Native.DEVICE_NOTIFY_CALLBACK, _dnsp, out _powerEventHandler);
+                        if (result != 0)
+                            throw new Exception("Failed To Register PowerSuspendResumeNotification");
+                    }
                 }
-
             }
             remove
             {
-                _powerModeChanged -= value;
-                if (_powerModeChanged == null)
+                lock (_syncLock)
                 {
-                    if (Native.PowerUnregisterSuspendResumeNotification(_powerEventHandler) != 0)
-                        throw new Exception("Failed To Unregister PowerSuspendResumeNotification");
-                    _powerEventHandler = IntPtr.Zero;
+                    _powerModeChanged -= value;
+                    if (_powerModeChanged == null)
+                    {
+                        if (_powerEventHandler != IntPtr.Zero)
+                        {
+                            if (Native.PowerUnregisterSuspendResumeNotification(_powerEventHandler) != 0)
+                                throw new Exception("Failed To Unregister PowerSuspendResumeNotification");
+                            _powerEventHandler = IntPtr.Zero;
+                        }
+                    }
                 }
             }
         }
@@ -226,6 +236,8 @@ namespace ParsecDisplay
 
         static class Native
         {
+            public const int DEVICE_NOTIFY_CALLBACK = 2;
+
             [UnmanagedFunctionPointer(CallingConvention.Winapi)]
             public delegate uint DeviceNotifyCallbackRoutine(IntPtr Context, uint Type, IntPtr Setting);
 

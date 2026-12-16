@@ -27,6 +27,7 @@ namespace ParsecDisplay
             Console.WriteLine("            X        - Render the virtual displays on GPU X (number from the list)");
             Console.WriteLine("            nvidia   - Render them on the first NVIDIA GPU, likewise amd and intel");
             Console.WriteLine("    -v|version       - Query driver version and status");
+            Console.WriteLine("    -svc|service     - Manage background Windows Service (status|install|uninstall)");
             Console.WriteLine("    -h|help          - Show this help");
         }
 
@@ -63,6 +64,10 @@ namespace ParsecDisplay
                         case "-v":
                         case "version":
                             return QueryVersion();
+
+                        case "-svc":
+                        case "service":
+                            return ManageService(args);
 
                         case "-h":
                         case "help":
@@ -118,9 +123,12 @@ namespace ParsecDisplay
 
         static void CheckAppRunning()
         {
+            if (ServiceRuntime.IsServiceRunning())
+                return;
+
             if (!EventWaitHandle.TryOpenExisting(Program.AppId, out var _))
             {
-                throw new Exception($"{Program.AppName} app is not running");
+                throw new Exception($"{Program.AppName} app or service is not running");
             }
         }
 
@@ -365,6 +373,55 @@ namespace ParsecDisplay
             Console.WriteLine("- Version: {0}.{1}", version.Major, version.Minor);
 
             return (int)status;
+        }
+
+        static int ManageService(string[] args)
+        {
+            var action = args.Length >= 2 ? args[1].ToLowerInvariant() : "status";
+            switch (action)
+            {
+                case "status":
+                {
+                    var st = ServiceRuntime.QueryServiceStatus();
+                    if (st == null)
+                    {
+                        Console.WriteLine("Service '{0}' is not installed.", ServiceRuntime.ServiceName);
+                        return 1;
+                    }
+                    Console.WriteLine("Service '{0}': {1}", ServiceRuntime.ServiceName, st.Value);
+                    return st.Value == System.ServiceProcess.ServiceControllerStatus.Running ? 0 : 2;
+                }
+
+                case "install":
+                {
+                    if (!Helper.IsAdmin())
+                    {
+                        Console.WriteLine("Requesting administrator privileges to install service...");
+                        return Helper.RunAdminTask("-install-service") ? 0 : 1;
+                    }
+                    if (!ServiceInstaller.InstallAndStart(out var err))
+                        throw new Exception(err);
+                    Console.WriteLine("Service '{0}' installed and running.", ServiceRuntime.ServiceName);
+                    return 0;
+                }
+
+                case "uninstall":
+                {
+                    if (!Helper.IsAdmin())
+                    {
+                        Console.WriteLine("Requesting administrator privileges to uninstall service...");
+                        return Helper.RunAdminTask("-uninstall-service") ? 0 : 1;
+                    }
+                    if (!ServiceInstaller.StopAndUninstall(out var err))
+                        throw new Exception(err);
+                    Console.WriteLine("Service '{0}' stopped and uninstalled.", ServiceRuntime.ServiceName);
+                    return 0;
+                }
+
+                default:
+                    Console.WriteLine("Usage: vdd service [status|install|uninstall]");
+                    return 1;
+            }
         }
 
         static void ParseDisplayModeArg(string arg, out int? width, out int? height, out int? hz)
